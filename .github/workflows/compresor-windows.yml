@@ -1,0 +1,113 @@
+name: Compresor MP4 - .exe para Windows
+
+on:
+  push:
+    paths:
+      - "compresor-mp4/**"
+      - ".github/workflows/compresor-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar PyInstaller y soporte de arrastrar y soltar
+        run: python -m pip install --upgrade pip pyinstaller tkinterdnd2
+
+      - name: Descargar FFmpeg para Windows (BtbN, GPL, versión estable)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } `
+            -Uri "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest"
+          $estables = $rel.assets | Where-Object { $_.name -match '^ffmpeg-n(\d+\.\d+)-latest-win64-gpl-shared-[\d.]+\.zip$' } |
+            Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+).*$', '$1') } -Descending
+          $asset = $estables | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -eq 'ffmpeg-master-latest-win64-gpl-shared.zip' }
+          }
+          Write-Host "Usando $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_zip
+          $raiz = Get-ChildItem ffmpeg_zip -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force build\ffmpeg | Out-Null
+          Copy-Item "$($raiz.FullName)\bin\ffmpeg.exe", "$($raiz.FullName)\bin\ffprobe.exe" build\ffmpeg\
+          Copy-Item "$($raiz.FullName)\bin\*.dll" build\ffmpeg\
+          Copy-Item "$($raiz.FullName)\LICENSE.txt" FFmpeg-LICENSE.txt
+          & build\ffmpeg\ffmpeg.exe -hide_banner -version | Select-Object -First 1
+          $enc = & build\ffmpeg\ffmpeg.exe -hide_banner -encoders
+          foreach ($e in 'libx265', 'libsvtav1', 'libx264') {
+            if (-not ($enc | Select-String -SimpleMatch " $e ")) { throw "A este FFmpeg le falta $e" }
+          }
+          "{0:N1} MB de FFmpeg" -f ((Get-ChildItem build\ffmpeg | Measure-Object Length -Sum).Sum / 1MB)
+
+      - name: Empaquetar con PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name CompresorMP4 `
+            --icon compresor-mp4\icono.ico `
+            --paths compresor-mp4 `
+            --add-data "compresor-mp4\icono.ico;." `
+            --add-data "build\ffmpeg;ffmpeg" `
+            --collect-all tkinterdnd2 `
+            "compresor-mp4\Compresor MP4.pyw"
+          "{0:N1} MB el .exe" -f ((Get-Item dist\CompresorMP4.exe).Length / 1MB)
+
+      - name: Probar el .exe (comprime con HEVC, AV1 y H.264 y verifica audio e imagen)
+        run: |
+          $informe = "$env:RUNNER_TEMP\informe.txt"
+          $t = Measure-Command {
+            $script:p = Start-Process dist\CompresorMP4.exe -ArgumentList '--autoprueba', "`"$informe`"" -Wait -PassThru
+          }
+          Get-Content $informe
+          "Duración de la prueba: {0:N1} s" -f $t.TotalSeconds
+          if ($p.ExitCode -ne 0) { throw "La autoprueba del .exe ha fallado" }
+
+      - name: Comprobar que la ventana se abre
+        run: |
+          $p = Start-Process dist\CompresorMP4.exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { throw "La aplicación se cerró sola (código $($p.ExitCode))" }
+          Write-Host "La ventana sigue abierta tras 20 s: correcto"
+          Stop-Process -Id $p.Id -Force
+
+      - name: Preparar descarga
+        run: |
+          New-Item -ItemType Directory -Force entrega | Out-Null
+          Copy-Item dist\CompresorMP4.exe entrega\
+          Copy-Item FFmpeg-LICENSE.txt entrega\
+          @"
+          Compresor MP4 para Windows
+          ==========================
+
+          1. Haz doble clic en CompresorMP4.exe. No necesitas instalar nada.
+             La primera vez tarda unos segundos en abrirse.
+          2. Si Windows muestra "Windows protegió su PC", pulsa
+             "Más información" y luego "Ejecutar de todas formas"
+             (aparece porque el programa no está firmado digitalmente).
+          3. Añade tus vídeos (o arrástralos a la ventana), elige la calidad
+             y pulsa Comprimir. Los originales nunca se modifican.
+
+          Incluye FFmpeg (https://ffmpeg.org), distribuido bajo licencia GPL:
+          ver FFmpeg-LICENSE.txt. Código fuente de FFmpeg:
+          https://github.com/BtbN/FFmpeg-Builds
+          "@ | Set-Content -Encoding utf8 entrega\LEEME.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CompresorMP4-Windows
+          path: entrega/
+          retention-days: 90

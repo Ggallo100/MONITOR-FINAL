@@ -32,6 +32,7 @@ try:
     from tkinterdnd2 import DND_FILES, TkinterDnD  # type: ignore
 except Exception:  # pragma: no cover
     TkinterDnD = None
+DND_ACTIVO = False  # se activa si la ventana se crea con soporte de arrastrar
 
 CALIDADES = [
     ("maxima", "Máxima", "Prácticamente idéntico al original. Ahorra algo menos."),
@@ -236,7 +237,7 @@ class App:
         self.lbl_vacio = ttk.Label(
             self.tabla, style="Ayuda.TLabel", justify="center",
             text="Añade tus vídeos con los botones de arriba"
-                 + (" o arrástralos aquí" if TkinterDnD else "") + ".\n"
+                 + (" o arrástralos aquí" if DND_ACTIVO else "") + ".\n"
                  "Formatos: MP4, M4V, MOV.")
         self.lbl_vacio.place(relx=0.5, rely=0.55, anchor="center")
 
@@ -271,7 +272,7 @@ class App:
         self.log_visible = not self.log_visible
 
     def _activar_arrastrar(self) -> None:
-        if not TkinterDnD:
+        if not DND_ACTIVO:
             return
         try:
             for w in (self.tabla, self.lbl_vacio):
@@ -588,14 +589,86 @@ class App:
         self.root.destroy()
 
 
+def recurso(nombre: str) -> Path:
+    """Ruta de un archivo incluido junto al programa (también dentro del .exe)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / nombre
+
+
+def autoprueba(ruta_informe: str) -> int:
+    """Comprobación automática sin ventana (la usa la compilación del .exe).
+
+    Genera un vídeo de prueba, lo comprime con los tres formatos y verifica
+    que el audio quede idéntico y la imagen indistinguible. Devuelve 0 si todo va bien.
+    """
+    import shutil
+    import tempfile
+
+    lineas: list[str] = []
+    correcto = True
+    try:
+        lineas.append(f"ffmpeg: {shutil.which('ffmpeg')}")
+        lineas.append(f"ffprobe: {shutil.which('ffprobe')}")
+        if TkinterDnD:
+            try:
+                prueba_dnd = TkinterDnD.Tk()
+                prueba_dnd.destroy()
+                lineas.append("arrastrar y soltar: disponible")
+            except Exception as e:  # noqa: BLE001
+                lineas.append(f"arrastrar y soltar: no disponible ({e})")
+        else:
+            lineas.append("arrastrar y soltar: librería no incluida")
+        tmp = Path(tempfile.mkdtemp(prefix="compresor_prueba_"))
+        clip = tmp / "prueba.mp4"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
+             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+             "-t", "3", "-c:v", "libx264", "-crf", "10", "-c:a", "aac", str(clip)],
+            check=True, capture_output=True, **motor.SIN_VENTANA)
+        for codec in ("hevc", "av1", "h264"):
+            opciones = SimpleNamespace(codec=codec, calidad="alta", preset=None, grano=False,
+                                       sin_verificar=False, salida=str(tmp / codec),
+                                       sobrescribir=True, forzar=True)
+            r = motor.procesar(clip, opciones, log=lineas.append, progreso=lambda *a: None)
+            bien = (r["estado"] == "ok" and r.get("audio_ok") is True
+                    and (r.get("ssim") or 0) >= 0.98)
+            lineas.append(f"[{codec}] {'OK' if bien else 'FALLO'}: {r}")
+            correcto &= bien
+        shutil.rmtree(tmp, ignore_errors=True)
+    except Exception as e:  # noqa: BLE001
+        lineas.append(f"ERROR: {e!r}")
+        correcto = False
+    lineas.append("RESULTADO: " + ("CORRECTO" if correcto else "FALLO"))
+    Path(ruta_informe).write_text("\n".join(str(x) for x in lineas), encoding="utf-8")
+    return 0 if correcto else 1
+
+
 def main() -> None:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--autoprueba":
+        sys.exit(autoprueba(sys.argv[2]))
     if sys.platform.startswith("win"):
         try:  # texto nítido en pantallas con escalado
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-    root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
+    global DND_ACTIVO
+    root = None
+    if TkinterDnD:
+        try:
+            root = TkinterDnD.Tk()
+            DND_ACTIVO = True
+        except Exception:  # la librería de arrastrar no cargó: seguimos sin ella
+            root = None
+    if root is None:
+        root = tk.Tk()
+    icono = recurso("icono.ico")
+    if sys.platform.startswith("win") and icono.exists():
+        try:
+            root.iconbitmap(default=str(icono))
+        except tk.TclError:
+            pass
     app = App(root, sys.argv[1:])
     root.protocol("WM_DELETE_WINDOW", app.al_cerrar)
     root.mainloop()

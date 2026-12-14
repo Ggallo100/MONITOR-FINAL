@@ -36,6 +36,13 @@ from pathlib import Path
 
 EXTENSIONES = {".mp4", ".m4v", ".mov"}
 
+# Si el programa va empaquetado como .exe (PyInstaller) con FFmpeg dentro, o hay
+# una carpeta "ffmpeg" junto al programa, se usa esa copia antes que la del sistema.
+for _base in (getattr(sys, "_MEIPASS", None), Path(sys.argv[0]).resolve().parent):
+    if _base and (Path(_base) / "ffmpeg").is_dir():
+        os.environ["PATH"] = str(Path(_base) / "ffmpeg") + os.pathsep + os.environ.get("PATH", "")
+        break
+
 # En Windows, evita que cada llamada a ffmpeg abra una ventana negra de consola
 # (importante cuando se usa desde la interfaz gráfica).
 SIN_VENTANA = {"creationflags": 0x08000000} if os.name == "nt" else {}
