@@ -35,7 +35,10 @@ El original nunca se borra ni se modifica; el resultado se guarda como
 ## Instalación (una sola vez)
 
 1. **Python 3.8 o superior**: <https://www.python.org/downloads/>
-   (en Windows marca la casilla *"Add Python to PATH"* al instalar).
+   (en Windows marca la casilla *"Add Python to PATH"* al instalar). La
+   ventana usa Tkinter, que ya viene con Python en Windows y macOS. En Linux:
+   `sudo apt install python3-tk`. Con Python de Homebrew en macOS:
+   `brew install python-tk`.
 2. **FFmpeg**:
    - Windows: abre una terminal y ejecuta `winget install Gyan.FFmpeg`
    - macOS: `brew install ffmpeg`
@@ -43,7 +46,32 @@ El original nunca se borra ni se modifica; el resultado se guarda como
 
 ## Uso
 
-### Windows: arrastrar y soltar
+### Con ventana (interfaz gráfica)
+
+![Compresor MP4](capturas/interfaz.png)
+
+- **Windows:** doble clic en **`Compresor MP4.pyw`**.
+- **macOS:** doble clic en **`Abrir Compresor (Mac).command`**. La primera vez:
+  clic derecho, *Abrir*, para que macOS lo permita.
+- **Linux:** `python3 "Compresor MP4.pyw"`
+
+En la ventana:
+
+1. Pulsa **Añadir vídeos…** o **Añadir carpeta…**.
+2. Elige la calidad (la recomendada ya es indistinguible del original) y, si
+   quieres, el formato y dónde guardar los resultados.
+3. Pulsa **Comprimir**. Verás el avance de cada vídeo y del total, con el
+   tiempo restante. Puedes **cancelar** en cualquier momento: no quedan
+   archivos a medias.
+4. Al terminar, la tabla muestra cuánto ha bajado cada vídeo y la calidad de
+   imagen medida. **Abrir carpeta de resultados** te lleva a los archivos, y
+   **Ver detalles** muestra el informe completo (incluida la verificación del
+   audio).
+
+Opcional: si instalas `pip install tkinterdnd2`, también podrás **arrastrar
+vídeos directamente a la ventana**.
+
+### Windows: arrastrar sobre el lanzador
 Arrastra uno o varios vídeos (o una carpeta entera) sobre
 **`Comprimir (arrastra aqui).bat`**. Los vídeos comprimidos aparecerán junto a
 los originales.

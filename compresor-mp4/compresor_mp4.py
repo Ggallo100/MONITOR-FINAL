@@ -35,6 +35,14 @@ import time
 from pathlib import Path
 
 EXTENSIONES = {".mp4", ".m4v", ".mov"}
+
+# En Windows, evita que cada llamada a ffmpeg abra una ventana negra de consola
+# (importante cuando se usa desde la interfaz gráfica).
+SIN_VENTANA = {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
+class Cancelado(Exception):
+    """El usuario ha cancelado la compresión."""
 SUFIJO = "_comprimido"
 
 # CRF por códec y nivel de calidad (menor = más calidad y más peso).
@@ -91,10 +99,14 @@ def comprobar_ffmpeg() -> None:
         )
 
 
+def ffmpeg_instalado() -> bool:
+    return all(shutil.which(b) for b in ("ffmpeg", "ffprobe"))
+
+
 def encoder_disponible(nombre: str) -> bool:
     r = subprocess.run(
         ["ffmpeg", "-hide_banner", "-encoders"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, **SIN_VENTANA,
     )
     return re.search(rf"\s{re.escape(nombre)}\s", r.stdout) is not None
 
@@ -103,7 +115,7 @@ def analizar(ruta: Path) -> dict:
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-print_format", "json",
          "-show_format", "-show_streams", str(ruta)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", **SIN_VENTANA,
     )
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip() or "ffprobe no pudo leer el archivo")
@@ -203,14 +215,26 @@ def construir_comando(origen: Path, destino: Path, v: dict, codec: str,
 # --------------------------------------------------------------------------- #
 # Ejecución con barra de progreso
 # --------------------------------------------------------------------------- #
-def ejecutar_con_progreso(cmd: list[str], duracion: float, etiqueta: str) -> None:
+def ejecutar_con_progreso(cmd: list[str], duracion: float, etiqueta: str,
+                          progreso=None, cancelar=None) -> None:
+    """Ejecuta ffmpeg mostrando el avance.
+
+    progreso(pct, segundos_restantes): si se indica, recibe el avance en lugar
+    de imprimirlo. cancelar: threading.Event que detiene ffmpeg al activarse.
+    """
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, bufsize=1)
+                            text=True, bufsize=1, encoding="utf-8", errors="replace",
+                            **SIN_VENTANA)
     inicio = time.time()
     ultimo = -1.0
-    paso = 0.5 if sys.stdout.isatty() else 10.0  # sin terminal, menos líneas
+    en_terminal = progreso is None and sys.stdout is not None and sys.stdout.isatty()
+    paso = 0.5 if (progreso or en_terminal) else 10.0  # sin terminal, menos líneas
     assert proc.stdout is not None
     for linea in proc.stdout:
+        if cancelar is not None and cancelar.is_set():
+            proc.kill()
+            proc.wait()
+            raise Cancelado()
         if linea.startswith("out_time_us=") and duracion > 0:
             try:
                 t = int(linea.split("=", 1)[1]) / 1_000_000
@@ -221,12 +245,20 @@ def ejecutar_con_progreso(cmd: list[str], duracion: float, etiqueta: str) -> Non
                 ultimo = pct
                 transcurrido = time.time() - inicio
                 resto = transcurrido / pct * (100 - pct) if pct > 1 else 0
+                if progreso:
+                    progreso(pct, resto)
+                    continue
                 barra = "█" * int(pct // 4) + "░" * (25 - int(pct // 4))
                 extra = f"  quedan ~{tiempo_legible(resto)}" if resto else ""
                 print(f"\r  {etiqueta} {barra} {pct:5.1f}%{extra}   ", end="", flush=True)
     err = proc.stderr.read() if proc.stderr else ""
     proc.wait()
-    print()
+    if cancelar is not None and cancelar.is_set():
+        raise Cancelado()
+    if progreso:
+        progreso(100.0, 0)
+    else:
+        print()
     if proc.returncode != 0:
         raise RuntimeError(err.strip() or f"ffmpeg terminó con código {proc.returncode}")
 
@@ -242,7 +274,8 @@ def medir_calidad(original: Path, comprimido: Path) -> tuple[float | None, float
         "[a1][b1]ssim;[a2][b2]psnr",
         "-f", "null", "-",
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", **SIN_VENTANA)
     ssim = re.search(r"SSIM .*All:([\d.]+)", r.stderr)
     psnr = re.search(r"PSNR .*average:([\d.]+|inf)", r.stderr)
     return (float(ssim.group(1)) if ssim else None,
@@ -254,7 +287,7 @@ def huella_audio(ruta: Path) -> str | None:
     r = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-i", str(ruta),
          "-map", "0:a?", "-c", "copy", "-f", "md5", "-"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, **SIN_VENTANA,
     )
     m = re.search(r"MD5=([0-9a-f]+)", r.stdout)
     return m.group(1) if m else None
@@ -268,80 +301,91 @@ def veredicto(ssim: float | None) -> str:
     if ssim >= 0.95:
         return "diferencias mínimas, difíciles de notar"
     return ("el códec ha suavizado detalle fino o ruido; si se nota, "
-            "prueba --calidad maxima y/o --grano")
+            "prueba la calidad máxima y/o conservar el grano")
 
 
 # --------------------------------------------------------------------------- #
 # Proceso de un archivo
 # --------------------------------------------------------------------------- #
-def procesar(origen: Path, args) -> tuple[int, int] | None:
-    print(f"\n▶ {origen.name}")
+def procesar(origen: Path, args, log=print, progreso=None, cancelar=None) -> dict:
+    """Comprime un vídeo. Devuelve un dict con 'estado' y los detalles.
+
+    estado: 'ok', 'sin_ahorro', 'omitido' o 'error'.
+    log(texto): dónde escribir los mensajes (por defecto, la terminal).
+    """
+    log(f"\n▶ {origen.name}")
     try:
         info = analizar(origen)
     except RuntimeError as e:
-        print(f"  ✗ No se pudo leer: {e}")
-        return None
+        log(f"  ✗ No se pudo leer: {e}")
+        return {"estado": "error", "mensaje": "No se pudo leer"}
 
     v = stream_video(info)
     if v is None:
-        print("  ✗ El archivo no contiene vídeo, se omite.")
-        return None
+        log("  ✗ El archivo no contiene vídeo, se omite.")
+        return {"estado": "error", "mensaje": "Sin vídeo"}
 
     duracion = float(info.get("format", {}).get("duration") or 0)
     tam_orig = origen.stat().st_size
     audios = [s for s in info["streams"] if s.get("codec_type") == "audio"]
-    print(f"  Original: {tam_legible(tam_orig)} · {v.get('codec_name')} "
-          f"{v.get('width')}x{v.get('height')} · {v.get('pix_fmt')} · "
-          f"{len(audios)} pista(s) de audio · {tiempo_legible(duracion)}")
+    log(f"  Original: {tam_legible(tam_orig)} · {v.get('codec_name')} "
+        f"{v.get('width')}x{v.get('height')} · {v.get('pix_fmt')} · "
+        f"{len(audios)} pista(s) de audio · {tiempo_legible(duracion)}")
 
     carpeta = Path(args.salida) if args.salida else origen.parent
     carpeta.mkdir(parents=True, exist_ok=True)
     destino = carpeta / f"{origen.stem}{SUFIJO}.mp4"
     if destino.exists() and not args.sobrescribir:
-        print(f"  ↷ Ya existe {destino.name} (usa --sobrescribir para rehacerlo).")
-        return None
+        log(f"  ↷ Ya existe {destino.name} (usa --sobrescribir para rehacerlo).")
+        return {"estado": "omitido", "mensaje": "Ya comprimido", "destino": destino}
     temporal = destino.with_name(destino.stem + ".parcial.mp4")
 
     cmd = construir_comando(origen, temporal, v, args.codec, args.calidad, args.preset,
                              args.grano)
     inicio = time.time()
     try:
-        ejecutar_con_progreso(cmd, duracion, "Comprimiendo")
-    except (RuntimeError, KeyboardInterrupt) as e:
+        ejecutar_con_progreso(cmd, duracion, "Comprimiendo", progreso, cancelar)
+    except (RuntimeError, KeyboardInterrupt, Cancelado) as e:
         temporal.unlink(missing_ok=True)
-        if isinstance(e, KeyboardInterrupt):
+        if isinstance(e, (KeyboardInterrupt, Cancelado)):
             raise
-        print(f"  ✗ Error de FFmpeg: {e}")
-        return None
+        log(f"  ✗ Error de FFmpeg: {e}")
+        return {"estado": "error", "mensaje": "Error de FFmpeg"}
 
     tam_nuevo = temporal.stat().st_size
     ahorro = 1 - tam_nuevo / tam_orig if tam_orig else 0
+    res = {"estado": "ok", "orig": tam_orig, "nuevo": tam_nuevo, "ahorro": ahorro,
+           "destino": destino, "ssim": None, "psnr": None, "audio_ok": None}
 
     if ahorro < 0.03 and not args.forzar:
         temporal.unlink(missing_ok=True)
-        print(f"  = No compensa: el resultado pesaría {tam_legible(tam_nuevo)} "
-              f"({-ahorro:+.0%}). El original ya está bien comprimido; no se toca.")
-        return None
+        log(f"  = No compensa: el resultado pesaría {tam_legible(tam_nuevo)} "
+            f"({-ahorro:+.0%}). El original ya está bien comprimido; no se toca.")
+        res.update(estado="sin_ahorro", mensaje="Ya estaba optimizado")
+        return res
 
     os.replace(temporal, destino)
-    print(f"  ✓ {destino.name}: {tam_legible(tam_orig)} → {tam_legible(tam_nuevo)} "
-          f"(−{ahorro:.0%}) en {tiempo_legible(time.time() - inicio)}")
+    log(f"  ✓ {destino.name}: {tam_legible(tam_orig)} → {tam_legible(tam_nuevo)} "
+        f"(−{ahorro:.0%}) en {tiempo_legible(time.time() - inicio)}")
     if audios:
         if args.sin_verificar:
-            print("    Audio copiado sin recodificar (calidad idéntica al original).")
-        elif huella_audio(origen) == huella_audio(destino):
-            print("    Audio verificado: idéntico bit a bit al original.")
+            log("    Audio copiado sin recodificar (calidad idéntica al original).")
         else:
-            print("    AVISO: el audio no coincide bit a bit con el original.")
+            res["audio_ok"] = huella_audio(origen) == huella_audio(destino)
+            log("    Audio verificado: idéntico bit a bit al original." if res["audio_ok"]
+                else "    AVISO: el audio no coincide bit a bit con el original.")
 
     if not args.sin_verificar:
-        print("  Verificando calidad de imagen…", end="", flush=True)
+        if cancelar is not None and cancelar.is_set():
+            raise Cancelado()
+        log("    Verificando calidad de imagen…")
         ssim, psnr = medir_calidad(origen, destino)
+        res.update(ssim=ssim, psnr=psnr)
         psnr_txt = "∞" if psnr == float("inf") else (f"{psnr:.1f} dB" if psnr else "?")
         ssim_txt = f"{ssim:.4f}" if ssim is not None else "?"
-        print(f"\r    SSIM {ssim_txt} · PSNR {psnr_txt} → {veredicto(ssim)}")
+        log(f"    SSIM {ssim_txt} · PSNR {psnr_txt} → {veredicto(ssim)}")
 
-    return tam_orig, tam_nuevo
+    return res
 
 
 # --------------------------------------------------------------------------- #
@@ -386,9 +430,9 @@ def main() -> None:
     try:
         for video in videos:
             r = procesar(video, args)
-            if r:
-                total_orig += r[0]
-                total_nuevo += r[1]
+            if r["estado"] == "ok":
+                total_orig += r["orig"]
+                total_nuevo += r["nuevo"]
     except KeyboardInterrupt:
         print("\nCancelado por el usuario.")
         sys.exit(130)
