@@ -26,27 +26,36 @@ El original nunca se borra ni se modifica; el resultado se guarda como
 > Lo que sí se puede, y es lo que hace este programa, es quitar el "exceso" de
 > datos que los móviles y cámaras guardan, sin cambio perceptible.
 
-## Programa para Windows (.exe), sin instalar nada
+## Programa para Windows: instalador con icono en el escritorio
 
-`CompresorMP4.exe` lleva dentro Python y FFmpeg: solo hay que descargarlo y
-hacer doble clic.
+No hace falta instalar Python ni FFmpeg: van incluidos.
 
 1. Entra en la pestaña **Actions** del repositorio, abre la última ejecución
-   correcta de **"Compresor MP4 - .exe para Windows"** y, abajo del todo, en
-   **Artifacts**, descarga **CompresorMP4-Windows** (hay que haber iniciado
-   sesión en GitHub).
-2. Descomprime el .zip y haz doble clic en `CompresorMP4.exe`. La primera vez
-   tarda unos segundos en abrirse.
-3. Si aparece "Windows protegió su PC", pulsa **Más información** y luego
-   **Ejecutar de todas formas** (sale porque el programa no está firmado
-   digitalmente, no porque tenga nada malo).
+   correcta de **"Compresor MP4 - .exe para Windows"** y, en **Artifacts**,
+   descarga **CompresorMP4-Instalador** (hay que haber iniciado sesión en GitHub).
+2. Descomprime el .zip y haz doble clic en **`Instalar-CompresorMP4.exe`**.
+   No pide permisos de administrador.
+3. Se crea el icono **Compresor MP4** en el escritorio y en el menú Inicio.
+   Opcionalmente también aparece en **clic derecho → Enviar a → Compresor MP4**
+   sobre tus vídeos.
+4. Se desinstala como cualquier programa: *Configuración → Aplicaciones*.
 
-En el .exe se pueden **arrastrar los vídeos directamente a la ventana**.
+Si aparece "Windows protegió su PC", pulsa **Más información** y luego
+**Ejecutar de todas formas** (sale porque el programa no está firmado
+digitalmente, no porque tenga nada malo).
 
-El .exe se genera automáticamente en los servidores Windows de GitHub
-(`.github/workflows/compresor-windows.yml`) cada vez que cambia esta carpeta.
-Antes de publicarlo, el propio .exe comprime un vídeo de prueba en HEVC, AV1 y
-H.264 y comprueba que el audio queda idéntico y la imagen indistinguible.
+¿Prefieres no instalar nada? Descarga **CompresorMP4-Portable**: un único
+`CompresorMP4.exe` que funciona con doble clic desde cualquier carpeta (tarda
+algo más en abrirse).
+
+En ambas versiones se pueden **arrastrar los vídeos directamente a la ventana**.
+
+Todo se genera automáticamente en los servidores Windows de GitHub
+(`.github/workflows/compresor-windows.yml` e `instalador.iss`) cada vez que
+cambia esta carpeta. Antes de publicarlo se instala, se comprueba que se crean
+los accesos directos, el programa instalado comprime un vídeo de prueba en
+HEVC, AV1 y H.264 verificando que el audio queda idéntico y la imagen
+indistinguible, y se desinstala.
 
 FFmpeg se distribuye bajo licencia GPL (ver `FFmpeg-LICENSE.txt` en la descarga).
 

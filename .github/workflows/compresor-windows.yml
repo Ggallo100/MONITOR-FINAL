@@ -54,60 +54,116 @@ jobs:
           }
           "{0:N1} MB de FFmpeg" -f ((Get-ChildItem build\ffmpeg | Measure-Object Length -Sum).Sum / 1MB)
 
-      - name: Empaquetar con PyInstaller
+      - name: Empaquetar con PyInstaller (versión instalable y versión portátil)
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed `
-            --name CompresorMP4 `
-            --icon compresor-mp4\icono.ico `
-            --paths compresor-mp4 `
-            --add-data "compresor-mp4\icono.ico;." `
-            --add-data "build\ffmpeg;ffmpeg" `
-            --collect-all tkinterdnd2 `
-            "compresor-mp4\Compresor MP4.pyw"
-          "{0:N1} MB el .exe" -f ((Get-Item dist\CompresorMP4.exe).Length / 1MB)
+          $comun = @(
+            '--noconfirm', '--windowed',
+            '--icon', 'compresor-mp4\icono.ico',
+            '--paths', 'compresor-mp4',
+            '--add-data', 'compresor-mp4\icono.ico;.',
+            '--add-data', 'build\ffmpeg;ffmpeg',
+            '--collect-all', 'tkinterdnd2'
+          )
+          # Carpeta (arranque rápido) para el instalador
+          pyinstaller @comun --clean --onedir --name CompresorMP4 --distpath dist "compresor-mp4\Compresor MP4.pyw"
+          # Un único .exe portátil, sin instalar
+          pyinstaller @comun --onefile --name CompresorMP4 --distpath dist_portable --workpath build_portable "compresor-mp4\Compresor MP4.pyw"
+          "{0:N1} MB el .exe portátil" -f ((Get-Item dist_portable\CompresorMP4.exe).Length / 1MB)
 
-      - name: Probar el .exe (comprime con HEVC, AV1 y H.264 y verifica audio e imagen)
+      - name: Probar el .exe portátil
         run: |
-          $informe = "$env:RUNNER_TEMP\informe.txt"
+          $informe = "$env:RUNNER_TEMP\informe_portable.txt"
           $t = Measure-Command {
-            $script:p = Start-Process dist\CompresorMP4.exe -ArgumentList '--autoprueba', "`"$informe`"" -Wait -PassThru
+            $script:p = Start-Process dist_portable\CompresorMP4.exe -ArgumentList '--autoprueba', "`"$informe`"" -Wait -PassThru
           }
           Get-Content $informe
-          "Duración de la prueba: {0:N1} s" -f $t.TotalSeconds
-          if ($p.ExitCode -ne 0) { throw "La autoprueba del .exe ha fallado" }
+          "Duración: {0:N1} s" -f $t.TotalSeconds
+          if ($p.ExitCode -ne 0) { throw "La autoprueba del .exe portátil ha fallado" }
 
-      - name: Comprobar que la ventana se abre
+      - name: Crear el instalador (Inno Setup)
         run: |
-          $p = Start-Process dist\CompresorMP4.exe -PassThru
-          Start-Sleep -Seconds 20
-          if ($p.HasExited) { throw "La aplicación se cerró sola (código $($p.ExitCode))" }
-          Write-Host "La ventana sigue abierta tras 20 s: correcto"
-          Stop-Process -Id $p.Id -Force
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DAppVersion=1.0.${{ github.run_number }}" compresor-mp4\instalador.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falló" }
+          "{0:N1} MB el instalador" -f ((Get-Item salida_instalador\Instalar-CompresorMP4.exe).Length / 1MB)
 
-      - name: Preparar descarga
+      - name: Probar el instalador (instalar, accesos directos, autoprueba, ventana, desinstalar)
         run: |
-          New-Item -ItemType Directory -Force entrega | Out-Null
-          Copy-Item dist\CompresorMP4.exe entrega\
-          Copy-Item FFmpeg-LICENSE.txt entrega\
-          @"
+          $p = Start-Process salida_instalador\Instalar-CompresorMP4.exe `
+                 -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=escritorio,enviara' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "La instalación falló (código $($p.ExitCode))" }
+          $dir = "$env:LOCALAPPDATA\Programs\Compresor MP4"
+          $app = "$dir\CompresorMP4.exe"
+          $escritorio = [Environment]::GetFolderPath('Desktop')
+          $enviarA = "$env:APPDATA\Microsoft\Windows\SendTo"
+          $inicio = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+          foreach ($f in $app, "$escritorio\Compresor MP4.lnk", "$enviarA\Compresor MP4.lnk", "$inicio\Compresor MP4.lnk") {
+            if (-not (Test-Path $f)) { throw "No se ha creado: $f" }
+            Write-Host "OK: $f"
+          }
+          $informe = "$env:RUNNER_TEMP\informe_instalado.txt"
+          $t = Measure-Command {
+            $script:q = Start-Process $app -ArgumentList '--autoprueba', "`"$informe`"" -Wait -PassThru
+          }
+          Get-Content $informe
+          "Duración: {0:N1} s" -f $t.TotalSeconds
+          if ($q.ExitCode -ne 0) { throw "La autoprueba del programa instalado ha fallado" }
+
+          $v = Start-Process $app -PassThru
+          Start-Sleep -Seconds 15
+          if ($v.HasExited) { throw "La aplicación instalada se cerró sola (código $($v.ExitCode))" }
+          Write-Host "La ventana sigue abierta tras 15 s: correcto"
+          Stop-Process -Id $v.Id -Force
+          Start-Sleep -Seconds 2
+
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          Start-Sleep -Seconds 3
+          if ((Test-Path $app) -or (Test-Path "$escritorio\Compresor MP4.lnk")) { throw "La desinstalación dejó restos" }
+          Write-Host "Desinstalación limpia: correcto"
+
+      - name: Preparar descargas
+        run: |
+          $leeme = @"
           Compresor MP4 para Windows
           ==========================
 
-          1. Haz doble clic en CompresorMP4.exe. No necesitas instalar nada.
-             La primera vez tarda unos segundos en abrirse.
-          2. Si Windows muestra "Windows protegió su PC", pulsa
-             "Más información" y luego "Ejecutar de todas formas"
-             (aparece porque el programa no está firmado digitalmente).
-          3. Añade tus vídeos (o arrástralos a la ventana), elige la calidad
-             y pulsa Comprimir. Los originales nunca se modifican.
+          INSTALAR (recomendado)
+          1. Haz doble clic en Instalar-CompresorMP4.exe y pulsa Siguiente / Instalar.
+             No pide permisos de administrador.
+          2. Se crea el icono "Compresor MP4" en tu escritorio y en el menú Inicio.
+             Opcional: clic derecho sobre tus vídeos > Enviar a > Compresor MP4.
+          3. Para desinstalarlo: Configuración > Aplicaciones > Compresor MP4.
+
+          Si Windows muestra "Windows protegió su PC", pulsa "Más información"
+          y luego "Ejecutar de todas formas" (aparece porque el programa no
+          está firmado digitalmente).
+
+          USO
+          Añade tus vídeos (o arrástralos a la ventana), elige la calidad y pulsa
+          Comprimir. Los originales nunca se modifican: el resultado se guarda
+          como nombre_comprimido.mp4.
 
           Incluye FFmpeg (https://ffmpeg.org), distribuido bajo licencia GPL:
           ver FFmpeg-LICENSE.txt. Código fuente de FFmpeg:
           https://github.com/BtbN/FFmpeg-Builds
-          "@ | Set-Content -Encoding utf8 entrega\LEEME.txt
+          "@
+          New-Item -ItemType Directory -Force entrega_instalador, entrega_portable | Out-Null
+          Copy-Item salida_instalador\Instalar-CompresorMP4.exe, FFmpeg-LICENSE.txt entrega_instalador\
+          $leeme | Set-Content -Encoding utf8 entrega_instalador\LEEME.txt
+          Copy-Item dist_portable\CompresorMP4.exe, FFmpeg-LICENSE.txt entrega_portable\
+          $leeme | Set-Content -Encoding utf8 entrega_portable\LEEME.txt
 
-      - uses: actions/upload-artifact@v4
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
         with:
-          name: CompresorMP4-Windows
-          path: entrega/
+          name: CompresorMP4-Instalador
+          path: entrega_instalador/
+          retention-days: 90
+
+      - name: Subir versión portátil
+        uses: actions/upload-artifact@v4
+        with:
+          name: CompresorMP4-Portable
+          path: entrega_portable/
           retention-days: 90
