@@ -26,6 +26,30 @@ El original nunca se borra ni se modifica; el resultado se guarda como
 > Lo que sí se puede, y es lo que hace este programa, es quitar el "exceso" de
 > datos que los móviles y cámaras guardan, sin cambio perceptible.
 
+## Programa para Windows (.exe), sin instalar nada
+
+`CompresorMP4.exe` lleva dentro Python y FFmpeg: solo hay que descargarlo y
+hacer doble clic.
+
+1. Entra en la pestaña **Actions** del repositorio, abre la última ejecución
+   correcta de **"Compresor MP4 - .exe para Windows"** y, abajo del todo, en
+   **Artifacts**, descarga **CompresorMP4-Windows** (hay que haber iniciado
+   sesión en GitHub).
+2. Descomprime el .zip y haz doble clic en `CompresorMP4.exe`. La primera vez
+   tarda unos segundos en abrirse.
+3. Si aparece "Windows protegió su PC", pulsa **Más información** y luego
+   **Ejecutar de todas formas** (sale porque el programa no está firmado
+   digitalmente, no porque tenga nada malo).
+
+En el .exe se pueden **arrastrar los vídeos directamente a la ventana**.
+
+El .exe se genera automáticamente en los servidores Windows de GitHub
+(`.github/workflows/compresor-windows.yml`) cada vez que cambia esta carpeta.
+Antes de publicarlo, el propio .exe comprime un vídeo de prueba en HEVC, AV1 y
+H.264 y comprueba que el audio queda idéntico y la imagen indistinguible.
+
+FFmpeg se distribuye bajo licencia GPL (ver `FFmpeg-LICENSE.txt` en la descarga).
+
 ## Qué ahorro esperar
 
 - Vídeos de móvil o cámara (H.264): normalmente entre un **40 % y un 80 %** menos.
